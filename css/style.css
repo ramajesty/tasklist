@@ -365,6 +365,15 @@ a.link.k-teams::before { content: "Teams"; background: #5b5fc7; }
 .sync-info { font-size: 14px; display: flex; flex-direction: column; gap: 2px; }
 .sync-info .err { color: var(--danger); font-size: 12px; word-break: break-word; }
 .sync-actions { display: flex; gap: 8px; margin-top: 8px; }
+.remind-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.remind-row label { font-size: 14px; }
+.remind-row input[type="time"] { padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: inherit; }
+.remind-row input:disabled { opacity: .45; }
+.remind-row .hint { margin: 0; }
+.meta .remind { color: var(--accent); }
+.notify-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; font-size: 14px; }
+.check-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; }
+.check-row input[type="time"] { padding: 4px 6px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: inherit; }
 .token-box { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .token-box .err { color: var(--danger); }
 .copy-row { display: flex; flex-direction: column; gap: 4px; width: 100%; font-size: 13px; }

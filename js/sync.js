@@ -28,7 +28,7 @@ export const setOnRemoteChange = (fn) => { onRemoteChange = fn; };
 
 export const isConfigured = () => !!(SUPABASE_URL && SUPABASE_KEY && window.supabase);
 
-function client() {
+export function client() {
   if (!sb && isConfigured()) {
     sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
       auth: { persistSession: true, autoRefreshToken: true, storageKey: 'tl-auth' },

@@ -15,6 +15,8 @@
 | `js/holidays-jp.js` | 日本の祝日の計算 |
 | `js/repeat-ui.js` | 編集画面の「繰り返し」欄 |
 | `js/calendar-ui.js` | 会社カレンダーの設定画面 |
+| `js/sync.js` | クラウド同期（Supabase） |
+| `js/notify.js` | プッシュ通知の登録・設定 |
 | `sw.js` | オフライン用サービスワーカー |
 | `manifest.webmanifest` / `icons/` | ホーム画面に追加するための設定・アイコン |
 
@@ -36,4 +38,4 @@ PC内でのテストは別ポート（5174）で行うと、普段使いのデ�
 - クラウド同期: Supabase（タスク・画像・会社カレンダー）。端末内が正本で、ログイン中は自動同期
 - iPhoneショートカット: 共有メニュー・音声から今日期限で追加（`supabase/shortcut.sql` ＋ [設定ガイド](docs/iPhoneショートカット設定.md)）。YouTubeのURLはアプリを開いたときに動画タイトルへ置き換え
 - カレンダー購読: 未完了タスクの期限日を Googleカレンダー・Outlook に終日予定として表示（`supabase/calendar-feed.sql` ＋ [購読ガイド](docs/カレンダー購読設定.md)）
-- 未実装: 通知
+- 通知: 朝のまとめ＋タスクごとの時刻指定をプッシュ通知（iPhoneはホーム画面のアプリ、PCはChrome/Edge）。`supabase/notify.sql` ＋ `supabase/functions/send-push` ＋ [通知の設定ガイド](docs/通知設定.md)

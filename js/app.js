@@ -9,6 +9,7 @@ import { loadCalendar, firstOccurrenceFrom, nextDueOnComplete, describeRepeat } 
 import { repeatFieldHtml, bindRepeatField } from './repeat-ui.js';
 import { openCalendarSettings } from './calendar-ui.js';
 import * as cloud from './sync.js';
+import * as notify from './notify.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = escapeHtml;
@@ -198,6 +199,7 @@ function rowHtml(t, today, groupKey) {
   if ((groupKey === 'overdue' || groupKey === 'done') && t.due) {
     meta.push(`<span class="due ${!t.done && t.due < today ? 'overdue' : ''}">${esc(shortDate(t.due))}</span>`);
   }
+  if (t.remindTime && t.due && !t.done) meta.push(`<span class="remind">🔔 ${esc(t.remindTime)}</span>`);
   if (t.repeat) meta.push(`<span class="repeat">🔁 ${esc(describeRepeat(t.repeat))}</span>`);
   for (const tag of t.tags || []) meta.push(`<span class="tag">#${esc(tag)}</span>`);
   const icons = [];
@@ -282,7 +284,7 @@ async function openEditor(task) {
   const addedImages = [];
   const removedImages = [];
   const urls = new Map();
-  const snapshot = () => JSON.stringify([draft.title, draft.due, draft.priority, draft.memo, draft.tags, draft.images, draft.repeat]);
+  const snapshot = () => JSON.stringify([draft.title, draft.due, draft.priority, draft.memo, draft.tags, draft.images, draft.repeat, draft.remindTime || null]);
 
   const memoStartsInView = !isNew && (draft.memo || '').trim() !== '';
 
@@ -305,6 +307,12 @@ async function openEditor(task) {
             <button type="button" class="chip" data-due="7">1週間後</button>
             <button type="button" class="chip" data-due="none">なし</button>
           </div>
+        </div>
+        <div class="remind-row">
+          <label for="f-remind">🔔 通知</label>
+          <input type="time" id="f-remind" value="${esc(draft.remindTime || '')}">
+          <button type="button" class="chip" id="f-remind-clear">なし</button>
+          <span class="hint" id="f-remind-hint"></span>
         </div>
       </div>
 
@@ -372,11 +380,26 @@ async function openEditor(task) {
   sheet.querySelectorAll('[data-due]').forEach((b) => b.addEventListener('click', () => {
     const v = b.dataset.due;
     dueEl.value = v === 'none' ? '' : addDays(ymd(), Number(v));
+    syncRemind();
   }));
+
+  // ---- 通知時刻（期限日のこの時刻に通知。期限日がないと使えない） ----
+  const remindEl = $('#f-remind', sheet);
+  const syncRemind = () => {
+    const noDue = !dueEl.value;
+    remindEl.disabled = noDue;
+    $('#f-remind-hint', sheet).textContent = noDue ? '期限日を入れると使えます' : (remindEl.value ? '期限日のこの時刻に届きます' : '');
+  };
+  dueEl.addEventListener('input', syncRemind);
+  dueEl.addEventListener('change', syncRemind);
+  remindEl.addEventListener('input', syncRemind);
+  $('#f-remind-clear', sheet).addEventListener('click', () => { remindEl.value = ''; syncRemind(); });
+  syncRemind();
 
   // ---- 繰り返し（設定を変えたら期限日を直近の該当日に合わせる） ----
   const repeatCtl = bindRepeatField(sheet, draft.repeat, () => dueEl.value || ymd(), (rep) => {
     if (rep) dueEl.value = firstOccurrenceFrom(rep, ymd()) || dueEl.value;
+    syncRemind();
   });
 
   // ---- タグ ----
@@ -489,6 +512,7 @@ async function openEditor(task) {
     draft.priority = prioEl.checked;
     draft.memo = memoEl.value;
     draft.repeat = repeatCtl.get();
+    draft.remindTime = draft.due && remindEl.value ? remindEl.value : null;
   };
   const releaseUrls = () => { for (const u of urls.values()) URL.revokeObjectURL(u); };
 
@@ -557,6 +581,8 @@ async function openMenu() {
       <button class="menu-item" data-act="calendar">📅 会社カレンダー（稼働日の設定）</button>
       <h3>同期（クラウド保存）</h3>
       <div id="sync-box"></div>
+      <h3>通知</h3>
+      <div id="notify-box" class="token-box"></div>
       <h3>iPhoneショートカット（共有・音声で追加）</h3>
       <div id="shortcut-box" class="token-box"></div>
       <h3>カレンダー購読（Google・Outlook）</h3>
@@ -573,12 +599,32 @@ async function openMenu() {
 
   renderSyncBox(sheet);
   renderTokenBoxes(sheet);
+  renderNotifyBox(sheet);
 
   sheet.addEventListener('click', async (e) => {
     const actEl = e.target.closest('[data-act]');
     const act = actEl?.dataset.act;
     try {
       if (act === 'sync-now') { await cloud.sync(); renderSyncBox(sheet); }
+      else if (act === 'notify-on') {
+        // 許可ダイアログはタップ直後に出す必要があるので最初に呼ぶ
+        await notify.enable();
+        const st = await notify.getSettings();
+        if (st && !st.saved) await notify.saveSettings(st); // 朝のまとめを初期設定（8:00）で有効に
+        await renderNotifyBox(sheet);
+        toast('この端末で通知を受け取ります');
+      }
+      else if (act === 'notify-off') {
+        if (!confirm('この端末の通知をオフにしますか？')) return;
+        await notify.disable();
+        await renderNotifyBox(sheet);
+        toast('この端末の通知をオフにしました');
+      }
+      else if (act === 'notify-test') {
+        actEl.disabled = true;
+        const r = await notify.sendTest().finally(() => { actEl.disabled = false; });
+        toast(r.devices ? `テスト通知を送りました（${r.sent}/${r.devices}台）` : '通知オンの端末がありません');
+      }
       else if (act === 'issue-token') {
         const kind = actEl.dataset.kind;
         if (actEl.dataset.has && !confirm(TOKEN_UI[kind].confirm)) return;
@@ -595,6 +641,7 @@ async function openMenu() {
         await cloud.signOut();
         renderSyncBox(sheet);
         renderTokenBoxes(sheet);
+        renderNotifyBox(sheet);
       }
       else if (act === 'close') closeSheet();
       else if (act === 'done-list') openDoneList();
@@ -655,6 +702,8 @@ function renderSyncBox(sheet) {
         await cloud.signIn($('#login-email', box).value.trim(), $('#login-pass', box).value);
         renderSyncBox(sheet);
         renderTokenBoxes(sheet);
+        renderNotifyBox(sheet);
+        notify.refresh();
         toast('ログインしました');
       } catch (err) {
         msg.textContent = err.message;
@@ -673,6 +722,63 @@ function renderSyncBox(sheet) {
       <button class="btn small" data-act="sync-now">今すぐ同期</button>
       <button class="btn small" data-act="logout">ログアウト</button>
     </div>`;
+}
+
+// ---- 通知（プッシュ通知） ----
+async function renderNotifyBox(sheet) {
+  const box = $('#notify-box', sheet);
+  if (!box) return;
+  const sup = notify.support();
+  if (sup === 'ios-browser') {
+    box.innerHTML = '<p class="hint">iPhoneでは、<b>ホーム画面に追加した「タスク」アプリ</b>から設定してください（Safariで開いた画面では通知を受け取れません）。</p>';
+    return;
+  }
+  if (sup === 'unsupported') { box.innerHTML = '<p class="hint">このブラウザは通知に対応していません。</p>'; return; }
+  const s = cloud.status;
+  if (s.state === 'off' || s.state === 'signed-out') { box.innerHTML = '<p class="hint">同期にログインすると使えます。</p>'; return; }
+
+  box.innerHTML = '<p class="hint">確認中…</p>';
+  let sub, st;
+  try {
+    [sub, st] = await Promise.all([notify.currentSubscription(), notify.getSettings()]);
+  } catch (err) {
+    box.innerHTML = `<p class="hint err">${esc(err.message)}</p>`;
+    return;
+  }
+  const perm = notify.permission();
+  const on = !!sub && perm === 'granted';
+  box.innerHTML = `
+    <div class="notify-row">
+      <span>この端末: <b>${on ? '🔔 通知オン' : '通知オフ'}</b></span>
+      <button class="btn small ${on ? '' : 'primary'}" data-act="${on ? 'notify-off' : 'notify-on'}">${on ? 'オフにする' : 'この端末で受け取る'}</button>
+    </div>
+    ${perm === 'denied' ? '<p class="hint err">通知が拒否されています。iPhoneは「設定 → 通知 → タスク」、PCはアドレスバー左のアイコンからこのサイトの通知を許可してください。</p>' : ''}
+    <label class="check-row"><input type="checkbox" id="n-digest" ${st.digest ? 'checked' : ''}><span>毎朝「今日のタスク」を通知</span><input type="time" id="n-time" value="${esc(st.digest_time)}"></label>
+    <label class="check-row"><input type="checkbox" id="n-skip" ${st.skip_offdays ? 'checked' : ''}><span>会社カレンダーの休みの日は朝の通知を送らない</span></label>
+    <button class="btn small" data-act="notify-test">テスト通知を送る</button>
+    <p class="hint">タスクごとの通知は、編集画面の「🔔 通知」で時刻を指定します（期限日のその時刻に届きます）。通知はサーバーから送るので、アプリを閉じていても届きます。朝の通知の設定は全端末で共通です。詳しくは <a href="${DOCS}${encodeURIComponent('通知設定.md')}" target="_blank" rel="noopener">通知の設定ガイド</a>。</p>`;
+
+  const saveSt = async () => {
+    try {
+      await notify.saveSettings({ digest: $('#n-digest', box).checked, digest_time: $('#n-time', box).value, skip_offdays: $('#n-skip', box).checked });
+      toast('通知の設定を保存しました');
+    } catch (err) {
+      alert('保存できませんでした: ' + err.message);
+    }
+  };
+  for (const id of ['#n-digest', '#n-time', '#n-skip']) $(id, box).addEventListener('change', saveSt);
+}
+
+// 通知から開いたとき: そのタスクの編集画面を出す
+async function openTaskById(id) {
+  let t = findTask(id);
+  if (!t) {
+    await cloud.sync();
+    state.tasks = await db.getAllTasks();
+    render();
+    t = findTask(id);
+  }
+  if (t && !t.deletedAt) openEditor(t);
 }
 
 // ---- 外部連携用のキー（iPhone ショートカット・カレンダー購読） ----
@@ -969,9 +1075,19 @@ async function init() {
   });
   cloud.onStatus(renderSyncPill);
   fillTitles();
-  cloud.initSync().catch((err) => console.error(err));
+  cloud.initSync().then(() => notify.refresh()).catch((err) => console.error(err));
 
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    navigator.serviceWorker.addEventListener('message', (e) => {
+      if (e.data?.type === 'open-task') openTaskById(e.data.id);
+    });
+  }
+  const taskParam = new URLSearchParams(location.search).get('task');
+  if (taskParam) {
+    history.replaceState(null, '', location.pathname);
+    openTaskById(taskParam);
+  }
   // ブラウザにデータを勝手に消されないよう保護を依頼（iPhoneはホーム画面に追加すると有効）
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
 }
