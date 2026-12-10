@@ -1,7 +1,7 @@
 // 画面の描画と操作
 import * as db from './db.js';
 import {
-  uuid, nowIso, ymd, addDays, endOfWeek, shortDate, dueLabel, compareTasks,
+  uuid, nowIso, ymd, addDays, endOfWeek, shortDate, dueLabel, compareTasks, sortRank,
   escapeHtml, linkify, hasLink, parseQuickInput, matchesQuery, compressImage,
 } from './util.js';
 import { exportJSON, exportCSV, importJSON } from './export.js';
@@ -37,7 +37,8 @@ const state = {
 };
 
 const ICON_CHECK = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const ICON_STAR = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>';
+const ICON_GRIP = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M5 8h14M5 12h14M5 16h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+const ICON_STAR ='<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>';
 
 // ---------------------------------------------------------------------------
 // データ操作
@@ -113,6 +114,45 @@ async function completeRepeating(t) {
   };
 }
 
+// 完了にする（一覧のチェック・編集画面の「完了にする」共通）。li があれば消えるアニメーション付き
+async function completeTask(t, li = null) {
+  if (li) {
+    li.classList.add('completing');
+    await new Promise((r) => setTimeout(r, 350));
+  }
+  const rep = t.repeat ? await completeRepeating(t) : null;
+  if (rep) {
+    render();
+    toast(`「${t.title}」完了 → 次回 ${shortDate(rep.next)}`, '元に戻す', async () => {
+      await rep.undo();
+      render();
+    });
+    return;
+  }
+  await setDone(t, true);
+  render();
+  toast(`「${t.title}」を完了`, '元に戻す', async () => {
+    await setDone(t, false);
+    state.flashId = t.id;
+    render();
+  });
+}
+
+// 期限切れのタスク（いま一覧に出ているもの）をまとめて今日にする
+async function moveOverdueToToday() {
+  const today = ymd();
+  const ids = [...$('#list').querySelectorAll('[data-group="overdue"] .task')].map((li) => li.dataset.id);
+  const targets = ids.map(findTask).filter((t) => t && !t.done && t.due && t.due < today);
+  if (!targets.length) return;
+  const before = targets.map((t) => ({ t, due: t.due }));
+  for (const t of targets) { t.due = today; await saveTask(t); }
+  render();
+  toast(`${targets.length}件を今日にしました`, '元に戻す', async () => {
+    for (const b of before) { b.t.due = b.due; await saveTask(b.t); }
+    render();
+  });
+}
+
 function allTags() {
   const set = new Set();
   for (const t of live()) for (const tag of t.tags || []) set.add(tag);
@@ -154,10 +194,12 @@ function render() {
   }
 
   const list = $('#list');
+  const canDrag = !q; // 検索中は並べ替えなし
   list.innerHTML = groups.map((g) => `
-    <section class="group ${g.key === 'overdue' ? 'is-overdue' : ''} ${g.key === 'done' ? 'is-done' : ''}">
-      <h2 class="group-title">${esc(g.label)}<span class="count">${g.items.length}</span></h2>
-      <ul>${g.items.map((t) => rowHtml(t, today, g.key)).join('')}</ul>
+    <section class="group ${g.key === 'overdue' ? 'is-overdue' : ''} ${g.key === 'done' ? 'is-done' : ''}" data-group="${esc(g.key)}">
+      <h2 class="group-title">${esc(g.label)}<span class="count">${g.items.length}</span>
+        ${g.key === 'overdue' ? '<button type="button" class="group-action" data-act="overdue-to-today">すべて今日へ</button>' : ''}</h2>
+      <ul>${g.items.map((t) => rowHtml(t, today, g.key, canDrag && g.key !== 'done')).join('')}</ul>
     </section>`).join('');
 
   const empty = $('#empty');
@@ -194,7 +236,7 @@ function groupTasks(items, today) {
   return groups;
 }
 
-function rowHtml(t, today, groupKey) {
+function rowHtml(t, today, groupKey, draggable = false) {
   const meta = [];
   if ((groupKey === 'overdue' || groupKey === 'done') && t.due) {
     meta.push(`<span class="due ${!t.done && t.due < today ? 'overdue' : ''}">${esc(shortDate(t.due))}</span>`);
@@ -215,6 +257,7 @@ function rowHtml(t, today, groupKey) {
         ${meta.length ? `<div class="meta">${meta.join('')}</div>` : ''}
       </div>
       <button class="star ${t.priority ? 'on' : ''}" data-act="toggle-prio" aria-label="優先" aria-pressed="${!!t.priority}">${ICON_STAR}</button>
+      ${draggable ? `<span class="drag-handle" aria-label="ドラッグで並べ替え" title="ドラッグで並べ替え">${ICON_GRIP}</span>` : ''}
     </li>`;
 }
 
@@ -296,6 +339,7 @@ async function openEditor(task) {
     </header>
     <div class="sheet-body">
       <textarea id="f-title" class="title-input" rows="1" placeholder="タスク名" enterkeyhint="done">${esc(draft.title)}</textarea>
+      ${isNew ? '' : `<button type="button" class="btn complete-btn ${draft.done ? '' : 'is-open'}" data-act="complete">${draft.done ? '↩ 未完了に戻す' : `${ICON_CHECK} 完了にする`}</button>`}
 
       <div class="field">
         <label for="f-due">期限日</label>
@@ -554,7 +598,34 @@ async function openEditor(task) {
     toast('削除しました');
   }
 
+  // 編集内容を保存してから完了にする（完了済みなら未完了に戻す）
+  async function completeFromEditor() {
+    commitTagInput();
+    collect();
+    if (!draft.title) {
+      titleEl.classList.add('invalid');
+      titleEl.focus();
+      return;
+    }
+    for (const id of removedImages) await db.deleteImage(id);
+    await saveTask(draft);
+    releaseUrls();
+    closeSheet();
+    const t = findTask(draft.id);
+    if (t.done) {
+      await setDone(t, false);
+      state.flashId = t.id;
+      render();
+      toast('未完了に戻しました');
+      return;
+    }
+    render();
+    const li = $(`#list .task[data-id="${CSS.escape(t.id)}"]`);
+    await completeTask(t, li);
+  }
+
   sheet.querySelector('[data-act="save"]').addEventListener('click', save);
+  sheet.querySelector('[data-act="complete"]')?.addEventListener('click', completeFromEditor);
   sheet.querySelector('[data-act="cancel"]').addEventListener('click', cancel);
   sheet.querySelector('[data-act="delete"]')?.addEventListener('click', remove);
 }
@@ -935,11 +1006,136 @@ function openDoneList() {
 }
 
 // ---------------------------------------------------------------------------
+// ドラッグで並べ替え（右端の ≡ をつかむ）。別の日の見出しの下へ動かすと期限日もその日になる
+// ---------------------------------------------------------------------------
+function initDrag() {
+  const list = $('#list');
+  let d = null; // ドラッグ中の状態
+
+  const tasksInList = () => [...list.querySelectorAll('.task:not(.dragging)')]
+    .filter((el) => !el.closest('[data-group="done"]'));
+
+  // 指の位置に合わせて、入る場所（placeholder）を動かす
+  const place = (y) => {
+    const items = tasksInList();
+    let target = items.find((el) => { const r = el.getBoundingClientRect(); return y < r.top + r.height / 2; });
+    if (target) {
+      // 見出しより上なら、前のグループの最後に入れる
+      const section = target.closest('.group');
+      const isFirst = target === section.querySelector('.task:not(.dragging)');
+      const prevSection = section.previousElementSibling;
+      if (isFirst && prevSection?.matches('.group:not([data-group="done"])')
+          && y < section.querySelector('.group-title').getBoundingClientRect().bottom) {
+        prevSection.querySelector('ul').appendChild(d.ph);
+        return;
+      }
+      target.before(d.ph);
+    } else if (items.length) {
+      items[items.length - 1].after(d.ph);
+    }
+  };
+
+  const autoScroll = () => {
+    if (!d) return;
+    const edge = 70;
+    const bottomBar = ($('#quick-add')?.offsetHeight || 0) + edge;
+    let dy = 0;
+    if (d.y < edge) dy = -Math.ceil((edge - d.y) / 5);
+    else if (d.y > innerHeight - bottomBar) dy = Math.ceil((d.y - (innerHeight - bottomBar)) / 5);
+    if (dy) { window.scrollBy(0, dy); place(d.y); }
+    d.raf = requestAnimationFrame(autoScroll);
+  };
+
+  list.addEventListener('pointerdown', (e) => {
+    const handle = e.target.closest('.drag-handle');
+    if (!handle || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    const li = handle.closest('.task');
+    const t = findTask(li?.dataset.id);
+    if (!t) return;
+    e.preventDefault();
+    const r = li.getBoundingClientRect();
+    const ph = document.createElement('li');
+    ph.className = 'drag-placeholder';
+    ph.style.height = `${r.height}px`;
+    li.after(ph);
+    li.classList.add('dragging');
+    Object.assign(li.style, { position: 'fixed', left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px` });
+    document.body.classList.add('drag-active');
+    d = { li, ph, t, offset: e.clientY - r.top, y: e.clientY, pointerId: e.pointerId, handle };
+    handle.setPointerCapture(e.pointerId);
+    d.raf = requestAnimationFrame(autoScroll);
+  });
+
+  list.addEventListener('pointermove', (e) => {
+    if (!d || e.pointerId !== d.pointerId) return;
+    d.y = e.clientY;
+    d.li.style.top = `${e.clientY - d.offset}px`;
+    place(e.clientY);
+  });
+
+  const finish = async (e) => {
+    if (!d || e.pointerId !== d.pointerId) return;
+    const { li, ph, t, raf } = d;
+    d = null;
+    cancelAnimationFrame(raf);
+    document.body.classList.remove('drag-active');
+    li.classList.remove('dragging');
+    li.removeAttribute('style');
+    ph.replaceWith(li);
+    if (e.type === 'pointercancel') { render(); return; }
+    await dropTask(li, t);
+  };
+  list.addEventListener('pointerup', finish);
+  list.addEventListener('pointercancel', finish);
+}
+
+// 落とした位置から、期限日と並び順を決めて保存
+async function dropTask(li, t) {
+  const today = ymd();
+  const group = li.closest('.group')?.dataset.group;
+  const prevT = findTask(li.previousElementSibling?.dataset.id);
+  const nextT = findTask(li.nextElementSibling?.dataset.id);
+
+  let due;
+  if (group === 'none') due = null;
+  else if (group === 'overdue') due = t.due && t.due < today ? t.due : (prevT?.due || nextT?.due || t.due);
+  else due = group;
+
+  const same = (x) => x && x.id !== t.id && (x.due || null) === (due || null);
+  const pr = same(prevT) ? sortRank(prevT) : null;
+  const nr = same(nextT) ? sortRank(nextT) : null;
+  const order = pr != null && nr != null ? (pr + nr) / 2
+    : pr != null ? pr + 1000
+    : nr != null ? nr - 1000
+    : sortRank(t);
+
+  const before = { due: t.due || null, order: t.order, remindTime: t.remindTime };
+  if (before.due === (due || null) && sortRank(t) === order) { render(); return; }
+
+  t.due = due || null;
+  t.order = order;
+  if (!t.due) t.remindTime = null; // 期限なしでは通知できない
+  await saveTask(t);
+  state.flashId = t.id;
+  render();
+  if ((before.due || null) !== t.due) {
+    toast(`期限を${t.due ? dueLabel(t.due, today) : 'なし'}に変更しました`, '元に戻す', async () => {
+      Object.assign(t, before);
+      if (before.order === undefined) delete t.order;
+      await saveTask(t);
+      render();
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
 // イベント
 // ---------------------------------------------------------------------------
 function bindEvents() {
+  initDrag();
   // 一覧の操作
   $('#list').addEventListener('click', async (e) => {
+    if (e.target.closest('[data-act="overdue-to-today"]')) { moveOverdueToToday(); return; }
     const li = e.target.closest('.task');
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (!li || !act || li.classList.contains('completing')) return;
@@ -952,24 +1148,7 @@ function bindEvents() {
         render();
         return;
       }
-      li.classList.add('completing');
-      await new Promise((r) => setTimeout(r, 350));
-      const rep = t.repeat ? await completeRepeating(t) : null;
-      if (rep) {
-        render();
-        toast(`「${t.title}」完了 → 次回 ${shortDate(rep.next)}`, '元に戻す', async () => {
-          await rep.undo();
-          render();
-        });
-        return;
-      }
-      await setDone(t, true);
-      render();
-      toast(`「${t.title}」を完了`, '元に戻す', async () => {
-        await setDone(t, false);
-        state.flashId = t.id;
-        render();
-      });
+      await completeTask(t, li);
     } else if (act === 'toggle-prio') {
       t.priority = !t.priority;
       await saveTask(t);

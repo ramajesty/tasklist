@@ -1,6 +1,6 @@
 // オフライン用サービスワーカー
 // 方針: ネット優先（最新を取得してキャッシュ更新）→ 失敗したらキャッシュから返す
-const CACHE = 'tasklist-v7';
+const CACHE = 'tasklist-v8';
 const ASSETS = [
   './',
   './index.html',

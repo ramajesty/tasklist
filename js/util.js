@@ -50,12 +50,22 @@ export function dueLabel(s, today) {
   return shortDate(s);
 }
 
-// ---- 並び順: 期限日昇順 → 優先ON → 作成順（期限なしは最後） ----
+// ---- 並び順: 期限日昇順（期限なしは最後） → 同じ日の中は sortRank の小さい順 ----
+// sortRank: ドラッグで並べ替えたタスクは order の値。
+//           まだ並べ替えていないタスクは「優先ON → 作成順」になるような値（優先は 0〜、通常は 1e13〜）。
+export function sortRank(t) {
+  if (typeof t.order === 'number') return t.order;
+  const created = Date.parse(t.createdAt || '') || 0;
+  return (t.priority ? 0 : 1e13) + created;
+}
+
 export function compareTasks(a, b) {
   const da = a.due || '9999-12-31';
   const dbb = b.due || '9999-12-31';
   if (da !== dbb) return da < dbb ? -1 : 1;
-  if (!!a.priority !== !!b.priority) return a.priority ? -1 : 1;
+  const ra = sortRank(a);
+  const rb = sortRank(b);
+  if (ra !== rb) return ra - rb;
   return (a.createdAt || '').localeCompare(b.createdAt || '');
 }
 
